@@ -251,3 +251,15 @@ wget http://opengene.org/influenzaA.kc.fasta.gz
 The result is presented in the section: `Detection result for k-mer collection file`.   
 See an example (influenza A H3N2): http://opengene.org/fastv/H3N2.html
 
+
+# publish a new version
+1. update `FASTV_VER` in `src/common.h`
+2. add a section for this version in `CHANGELOG.md`, e.g. `## v0.11.1`. It becomes the release notes.
+3. commit, then push the commit and a tag with the same version:
+```shell
+git tag -a v0.11.1 -m "fastv 0.11.1"
+git push origin master v0.11.1
+```
+The [release workflow](.github/workflows/release.yml) then builds and tests fastv, and publishes a release with a static Linux x86-64 binary and its checksum. Nothing is published if the build or a test fails.
+
+To publish a tag that already exists, run the `Release` workflow manually from the `Actions` tab of GitHub.
