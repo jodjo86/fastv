@@ -26,6 +26,8 @@ public:
     // default is Q20
     int lowQualCount(int qual=20);
     int length();
+    // approximate memory used by this read
+    long memoryBytes();
     string toString();
     string toStringWithTag(string tag);
     void resize(int len);

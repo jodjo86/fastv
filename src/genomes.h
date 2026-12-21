@@ -14,6 +14,7 @@
 #include <set>
 #include <unordered_map>
 #include "options.h"
+#include <mutex>
 
 using namespace std;
 
@@ -43,6 +44,7 @@ public:
     bool hasKey(uint64 key);
     bool align(string& seq);
     void report();
+    size_t memoryBytes();
     void reportJSON(ofstream& ofs);
     void reportHtml(ofstream& ofs);
 
@@ -76,9 +78,10 @@ private:
     unordered_map<uint64, list<uint32>> mKmerTable; 
     set<uint64> mLowComplexityKeys;
     Options* mOptions;
-    long mHitCount;
-    long mMissedCount;
     char* mBloomFilterArray;
+    int mBloomFilterBits;
+    // protects the mapping statistics, updated by all the worker threads
+    mutex mStatMtx;
 };
 
 

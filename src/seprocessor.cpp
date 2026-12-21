@@ -15,6 +15,7 @@ SingleEndProcessor::SingleEndProcessor(Options* opt){
     mOptions = opt;
     mProduceFinished = false;
     mFinishedThreads = 0;
+    mPackBytes = 0;
     mFilter = new Filter(opt);
     mOutStream = NULL;
     mZipFile = NULL;
@@ -27,6 +28,7 @@ SingleEndProcessor::SingleEndProcessor(Options* opt){
     }
 
     mVirusDetector = new VirusDetector(opt);
+    mOptions->initReadBuffer(mVirusDetector->memoryBytes() + (mDuplicate ? mDuplicate->memoryBytes() : 0));
 }
 
 SingleEndProcessor::~SingleEndProcessor() {
@@ -45,6 +47,13 @@ void SingleEndProcessor::initOutput() {
     if(mOptions->out1.empty())
         return;
     mLeftWriter = new WriterThread(mOptions, mOptions->out1);
+}
+
+long SingleEndProcessor::bufferBytes() {
+    long bytes = mPackBytes;
+    if(mLeftWriter)
+        bytes += mLeftWriter->bufferBytes();
+    return bytes;
 }
 
 void SingleEndProcessor::closeOutput() {
@@ -251,15 +260,16 @@ bool SingleEndProcessor::processSingleEnd(ReadPack* pack, ThreadConfig* config){
 
     config->markProcessed(pack->count);
 
-    delete pack->data;
+    mPackBytes -= pack->bytes;
+    delete[] pack->data;
     delete pack;
 
     return true;
 }
 
 void SingleEndProcessor::initPackRepository() {
+    // not initialized on purpose: only the used part of this large array takes RAM
     mRepo.packBuffer = new ReadPack*[PACK_NUM_LIMIT];
-    memset(mRepo.packBuffer, 0, sizeof(ReadPack*)*PACK_NUM_LIMIT);
     mRepo.writePos = 0;
     mRepo.readPos = 0;
     //mRepo.readCounter = 0;
@@ -267,7 +277,7 @@ void SingleEndProcessor::initPackRepository() {
 }
 
 void SingleEndProcessor::destroyPackRepository() {
-    delete mRepo.packBuffer;
+    delete[] mRepo.packBuffer;
     mRepo.packBuffer = NULL;
 }
 
@@ -278,6 +288,7 @@ void SingleEndProcessor::producePack(ReadPack* pack){
         //mRepo.repoNotFull.wait(lock);
     }*/
 
+    mPackBytes += pack->bytes;
     mRepo.packBuffer[mRepo.writePos] = pack;
     mRepo.writePos++;
 
@@ -334,6 +345,9 @@ void SingleEndProcessor::producerTask()
     memset(data, 0, sizeof(Read*)*PACK_SIZE);
     FastqReader reader(mOptions->in1, true, mOptions->phred64);
     int count=0;
+    long packBytes = 0;
+    // with very long reads, make smaller packs so that several ones fit in the buffer
+    const long maxPackBytes = mOptions->readBufferBytes / 16;
     bool needToBreak = false;
     while(true){
         Read* read = reader.read();
@@ -343,6 +357,7 @@ void SingleEndProcessor::producerTask()
             ReadPack* pack = new ReadPack;
             pack->data = data;
             pack->count = count;
+            pack->bytes = packBytes;
             producePack(pack);
             data = NULL;
             if(read) {
@@ -353,6 +368,7 @@ void SingleEndProcessor::producerTask()
         }
         data[count] = read;
         count++;
+        packBytes += read->memoryBytes();
         // configured to process only first N reads
         if(mOptions->readsToProcess >0 && count + readNum >= mOptions->readsToProcess) {
             needToBreak = true;
@@ -363,24 +379,24 @@ void SingleEndProcessor::producerTask()
             loginfo(msg);
         }
         // a full pack
-        if(count == PACK_SIZE || needToBreak){
+        if(count == PACK_SIZE || packBytes >= maxPackBytes || needToBreak){
             ReadPack* pack = new ReadPack;
             pack->data = data;
             pack->count = count;
+            pack->bytes = packBytes;
             producePack(pack);
             //re-initialize data for next pack
             data = new Read*[PACK_SIZE];
             memset(data, 0, sizeof(Read*)*PACK_SIZE);
             // if the consumer is far behind this producer, sleep and wait to limit memory usage
-            while(mRepo.writePos - mRepo.readPos > PACK_IN_MEM_LIMIT){
+            while(mRepo.writePos - mRepo.readPos > PACK_IN_MEM_LIMIT || bufferBytes() > mOptions->readBufferBytes){
                 //cerr<<"sleep"<<endl;
                 slept++;
                 usleep(100);
             }
             readNum += count;
             // if the writer threads are far behind this producer, sleep and wait
-            // check this only when necessary
-            if(readNum % (PACK_SIZE * PACK_IN_MEM_LIMIT) == 0 && mLeftWriter) {
+            if(mLeftWriter) {
                 while(mLeftWriter->bufferLength() > PACK_IN_MEM_LIMIT) {
                     slept++;
                     usleep(1000);
@@ -388,6 +404,7 @@ void SingleEndProcessor::producerTask()
             }
             // reset count to 0
             count = 0;
+            packBytes = 0;
             // re-evaluate split size
             // TODO: following codes are commented since it may cause threading related conflicts in some systems
             /*if(mOptions->split.needEvaluation && !splitSizeReEvaluated && readNum >= mOptions->split.size) {

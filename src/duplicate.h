@@ -23,6 +23,8 @@ public:
     // make histogram and get duplication rate
     double statAll(int* hist, double* meanGC, int histSize);
 
+    size_t memoryBytes();
+
 private:
     Options* mOptions;
     int mKeyLenInBase;

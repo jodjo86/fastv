@@ -29,6 +29,8 @@ public:
     bool setInputCompleted();
 
     long bufferLength();
+    // size of the data waiting to be written
+    long bufferBytes();
     string getFilename() {return mFilename;}
 
 private:
@@ -40,9 +42,10 @@ private:
     string mFilename;
 
     // for spliting output
-    bool mInputCompleted;
+    atomic_bool mInputCompleted;
     atomic_long mInputCounter;
     atomic_long mOutputCounter;
+    atomic_long mBufferBytes;
     char** mRingBuffer;
     size_t* mRingBufferSizes;
 

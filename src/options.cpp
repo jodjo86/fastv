@@ -1,5 +1,6 @@
 #include "options.h"
 #include "util.h"
+#include "common.h"
 #include <iostream>
 #include <fstream>
 #include <string.h>
@@ -20,6 +21,8 @@ Options::Options(){
     readsToProcess = 0;
     interleavedInput = false;
     insertSizeMax = 512;
+    maxMemory = 0;
+    readBufferBytes = DEFAULT_READ_BUFFER_BYTES;
     overlapRequire = 30;
     overlapDiffLimit = 5;
     overlapDiffPercentLimit = 20;
@@ -84,6 +87,25 @@ void Options::loadFastaAdapters() {
     } else {
         adapter.hasFasta = false;
     }
+}
+
+void Options::initReadBuffer(size_t tableBytes) {
+    // the statistics of a thread have 34 counters of 8 bytes per cycle, before and after filtering,
+    // and their buffers can be 1.5x longer than the longest read
+    long statBytes = 34L * 8 * 2 * 3 / 2 * thread * ((long)seqLen1 + seqLen2 + 1024);
+    long fixedBytes = PROCESS_BASE_BYTES + tableBytes + statBytes;
+
+    if(maxMemory > 0) {
+        long limit = (long)maxMemory << 20;
+        if(limit < fixedBytes + MIN_READ_BUFFER_BYTES) {
+            long required = ((fixedBytes + MIN_READ_BUFFER_BYTES) >> 20) + 1;
+            error_exit("--max_memory " + to_string(maxMemory) + " is too low, at least " + to_string(required) + " (MB) is required with these k-mer/genomes files and " + to_string(thread) + " thread(s)");
+        }
+        readBufferBytes = min(limit - fixedBytes, MAX_READ_BUFFER_BYTES);
+    }
+
+    if(verbose)
+        loginfo("estimated memory: " + to_string(fixedBytes >> 20) + " MB for data tables, up to " + to_string(readBufferBytes >> 20) + " MB for reads buffer");
 }
 
 bool Options::validate() {
@@ -171,6 +193,9 @@ bool Options::validate() {
 
     if(readsToProcess < 0)
         error_exit("the number of reads to process (--reads_to_process) cannot be negative");
+
+    if(maxMemory < 0)
+        error_exit("the memory limit (--max_memory) cannot be negative");
 
     if(thread < 1) {
         thread = 1;

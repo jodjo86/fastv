@@ -5,13 +5,11 @@
 #include <memory.h>
 #include "kmer.h"
 
-const long HASH_LENGTH = (1L<<30);
+const uint64 HASH_LENGTH = ((uint64)1 << HashIndex::HASH_BITS);
 
 KmerCollection::KmerCollection(string filename, Options* opt)
 {
     mOptions = opt;
-    mHashKCH = new uint32[HASH_LENGTH];
-    memset(mHashKCH, 0, sizeof(uint32)*HASH_LENGTH);
     mFilename = filename;
     mNumber = 0;
     mIdBits = 0;
@@ -25,13 +23,8 @@ KmerCollection::KmerCollection(string filename, Options* opt)
 
 KmerCollection::~KmerCollection()
 {
-    if(mHashKCH) {
-        delete mHashKCH;
-        mHashKCH = NULL;
-    }
-
     if(mKCHits) {
-        delete mKCHits;
+        delete[] mKCHits;
         mKCHits = NULL;
     }
 
@@ -48,26 +41,25 @@ KmerCollection::~KmerCollection()
     }
 }
 
-bool KmerCollection::getLine(char* line, int maxLine){
-    bool status = true;
-    if(mZipped)
-        status = gzgets(mZipFile, line, maxLine);
-    else {
-        mFile.getline(line, maxLine);
-        status = !mFile.fail();
-    }
-
-    // trim \n, \r or \r\n in the tail
-    int readed = strlen(line);
-    if(readed >=2 ){
-        if(line[readed-1] == '\n' || line[readed-1] == '\r'){
-            line[readed-1] = '\0';
-            if(line[readed-2] == '\r')
-                line[readed-2] = '\0';
+// read one line of any length, without its line break. Return false if there is nothing left to read
+bool KmerCollection::getLine(string& line){
+    line.clear();
+    if(mZipped) {
+        char buf[1024];
+        while(gzgets(mZipFile, buf, sizeof(buf))) {
+            line += buf;
+            if(line[line.length()-1] == '\n')
+                break;
         }
-    }
+        if(line.empty())
+            return false;
+    } else if(!getline(mFile, line))
+        return false;
 
-    return status;
+    while(!line.empty() && (line[line.length()-1] == '\n' || line[line.length()-1] == '\r'))
+        line.resize(line.length()-1);
+
+    return true;
 }
 
 bool descComp (int i,int j) { return (i>j); }
@@ -130,10 +122,11 @@ void KmerCollection::stat(){
 
 uint32 KmerCollection::add(uint64 kmer64) {
     uint64 kmerhash = makeHash(kmer64);
-    uint32 index = mHashKCH[kmerhash];
+    uint32 index = mHashKCH.get(kmerhash);
     if(index != 0 && index != COLLISION_FLAG) {
         if(mKCHits[index - 1].mKey64 == kmer64) {
-            mKCHits[index - 1].mHit++;
+            // called by all the worker threads
+            __sync_fetch_and_add(&mKCHits[index - 1].mHit, 1);
             return mKCHits[index - 1].mID + 1;
         } else
             return 0;
@@ -143,7 +136,7 @@ uint32 KmerCollection::add(uint64 kmer64) {
 
 void KmerCollection::addGenomeRead(uint32 genomeID) {
     if(genomeID-1 < mGenomeReads.size())
-        mGenomeReads[genomeID-1]++;
+        __sync_fetch_and_add(&mGenomeReads[genomeID-1], 1);
 }
 
 void KmerCollection::init()
@@ -161,34 +154,19 @@ void KmerCollection::init()
         error_exit("Not a FASTA file: " + mFilename);
     }
 
-    //unordered_map<uint64, KCHit> hashKmerMap;
+    if(mZipped ? mZipFile == NULL : !mFile.is_open())
+        error_exit("Failed to open file: " + mFilename);
 
-    const int maxLine = 1000;
-    char line[maxLine];
-    if (mZipped){
-        if (mZipFile == NULL)
-            return ;
-    }
-
+    string linestr;
     vector<vector<uint64>> allKmer64;
-    int unique = 0;
-    int total = 0;
     bool initialized = false;
-    while(true) {
-        if(eof())
-            break;
-        getLine(line, maxLine);
-        string linestr(line);
-        if(linestr.empty() || line[0]=='#') {
+    while(getLine(linestr)) {
+        if(linestr.empty() || linestr[0]=='#') {
             continue;
         }
-        if(line[0]=='>') {
-            if(total > 0) {
-                //cerr << unique << "/" << total << endl;
-                mKmerCounts.push_back(unique);
-                total=0;
-                unique=0;
-            }
+        if(linestr[0]=='>') {
+            // one count per genome, even if it has no valid k-mer
+            mKmerCounts.push_back(0);
             mNames.push_back(linestr.substr(1, linestr.length() - 1));
             mHits.push_back(0);
             allKmer64.push_back(vector<uint64>());
@@ -200,6 +178,9 @@ void KmerCollection::init()
             //cerr<<mNumber<<": " << linestr << endl;
             continue;
         }
+
+        if(mNumber == 0)
+            error_exit("Invalid k-mer collection, a k-mer is found before the first name line (>): " + mFilename);
 
         string& seq = linestr;
         if(!initialized) {
@@ -219,25 +200,19 @@ void KmerCollection::init()
         bool valid = true;
         uint64 kmer64 = Kmer::seq2uint64(seq, 0, seq.length(), valid);
         if(valid) {
-            total++;
             uint64 kmerhash = makeHash(kmer64);
-            //unordered_map<uint64, KCHit>::iterator iter = hashKmerMap.find(kmerhash);
-            if(mHashKCH[kmerhash] == 0) {
-                unique++;
-                mHashKCH[kmerhash] = mNumber;
+            uint32 owner = mHashKCH.get(kmerhash);
+            if(owner == 0) {
+                mKmerCounts[mNumber-1]++;
+                mHashKCH.set(kmerhash, mNumber);
                 allKmer64[mNumber-1].push_back(kmer64);
-            } else if(mHashKCH[kmerhash] != COLLISION_FLAG) { // we use the mHits as a flag
-                if(mHashKCH[kmerhash] == mNumber)
-                    unique--;
-                else {
-                    int collID = mHashKCH[kmerhash]-1;
-                    mKmerCounts[collID]--;
-                }
-                mHashKCH[kmerhash] = COLLISION_FLAG;
+            } else if(owner != COLLISION_FLAG) {
+                // not unique, remove it from the genome that has it
+                mKmerCounts[owner-1]--;
+                mHashKCH.set(kmerhash, COLLISION_FLAG);
             }
         }
     }
-    mKmerCounts.push_back(unique);
 
     mUniqueHashNum = 0;
     for(int i=0; i<mNumber; i++)
@@ -251,12 +226,12 @@ void KmerCollection::init()
         for(int j=0; j<allKmer64[i].size(); j++) {
             uint64 kmer64 = allKmer64[i][j];
             uint64 kmerhash = makeHash(kmer64);
-            uint32 index = mHashKCH[kmerhash];
+            uint32 index = mHashKCH.get(kmerhash);
             // means unique
             if(index == i+1) {
                 if(cur >= mUniqueHashNum)
                     error_exit("Uninque number incorrectly calculated in k-mer collection initialization.");
-                mHashKCH[kmerhash] = cur + 1; // 0 means no hit
+                mHashKCH.set(kmerhash, cur + 1); // 0 means no hit
                 mKCHits[cur].mID = i;
                 mKCHits[cur].mHit = 0;
                 mKCHits[cur].mKey64 = kmer64;
@@ -268,12 +243,8 @@ void KmerCollection::init()
     //makeBitAndMask();
 }
 
-bool KmerCollection::eof() {
-    if (mZipped) {
-        return gzeof(mZipFile);
-    } else {
-        return mFile.eof();
-    }
+size_t KmerCollection::memoryBytes() {
+    return mHashKCH.memoryBytes() + sizeof(KCHit) * (size_t)mUniqueHashNum;
 }
 
 uint64 KmerCollection::makeHash(uint64 key) {

@@ -8,6 +8,7 @@
 #include <map>
 #include "fastareader.h"
 #include "options.h"
+#include "hashindex.h"
 #include "zlib/zlib.h"
 #include "common.h"
 #include <iostream>
@@ -52,11 +53,11 @@ public:
     uint32 packIdCount(uint32 id, uint32 count);
     void unpackIdCount(uint32 data,uint32& id, uint32& count);
     void stat();
+    size_t memoryBytes();
 
 private:
-    bool getLine(char* line, int maxLine);
+    bool getLine(string& line);
     uint64 makeHash(uint64 key);
-    bool eof();
     void makeBitAndMask();
     bool isHighConfidence(KCResult kcr);
 private:
@@ -71,7 +72,8 @@ private:
     vector<KCResult> mResults;
     int mNumber;
     uint32 mUniqueHashNum;
-    uint32* mHashKCH;
+    // before init() ends: k-mer hash -> genome number, then k-mer hash -> index in mKCHits + 1
+    HashIndex mHashKCH;
     KCHit* mKCHits;
     string mFilename;
     gzFile mZipFile;

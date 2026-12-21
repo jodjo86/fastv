@@ -221,6 +221,8 @@ public:
     void init();
     bool isPaired();
     bool validate();
+    // share the memory limit: what the tables don't use is for the reads buffer
+    void initReadBuffer(size_t tableBytes);
     bool adapterCuttingEnabled();
     bool polyXTrimmingEnabled();
     string getAdapter1();
@@ -265,6 +267,10 @@ public:
     int readsToProcess;
     // worker thread number
     int thread;
+    // memory limit in MB, 0 means automatic
+    int maxMemory;
+    // max size of the reads loaded in memory but not processed and written yet
+    long readBufferBytes;
     // trimming options
     TrimmingOptions trim;
     // quality filtering options

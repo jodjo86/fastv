@@ -146,7 +146,7 @@ void Stats::summarize(bool forced) {
             break;
         }
     }
-    if(mCycleTotalBase[mBufLen-1]>0)
+    if(mBufLen > 0 && mCycleTotalBase[mBufLen-1]>0)
         mCycles = mBufLen;
 
     // Q20, Q30, base content

@@ -101,7 +101,8 @@ double Kmer::getMeanHit() {
 bool Kmer::add(uint64 kmer64) {
     unordered_map<uint64, uint32>::iterator iter = mKmerHits.find(kmer64);
     if(iter != mKmerHits.end()) {
-        iter->second++;
+        // called by all the worker threads
+        __sync_fetch_and_add(&iter->second, 1);
         return true;
     }
     return false;

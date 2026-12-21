@@ -36,6 +36,14 @@ static const int PACK_SIZE = 1000;
 // if the number of in memory packs is full, the producer thread should sleep
 static const int PACK_IN_MEM_LIMIT = 500;
 
+// the in memory packs are also limited by their total size, since long reads can make very big packs
+static const long DEFAULT_READ_BUFFER_BYTES = 256L << 20;
+static const long MIN_READ_BUFFER_BYTES = 16L << 20;
+static const long MAX_READ_BUFFER_BYTES = 4L << 30;
+
+// memory of the process itself (code, libraries, I/O buffers, report...)
+static const long PROCESS_BASE_BYTES = 64L << 20;
+
 // if read number is more than this, warn it
 static const int WARN_STANDALONE_READ_LIMIT = 10000;
 

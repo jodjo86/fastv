@@ -2,22 +2,28 @@
 #include "overlapanalysis.h"
 #include <memory.h>
 #include <math.h>
+#include "util.h"
 
 Duplicate::Duplicate(Options* opt) {
     mOptions = opt;
     mKeyLenInBase = mOptions->duplicate.keylen;
     mKeyLenInBit = 1<<(2*mKeyLenInBase);
-    mDups = new uint64[mKeyLenInBit];
-    memset(mDups, 0, sizeof(uint64)*mKeyLenInBit);
-    mCounts = new uint16[mKeyLenInBit];
-    memset(mCounts, 0, sizeof(uint16)*mKeyLenInBit);
-    mGC = new uint8[mKeyLenInBit];
-    memset(mGC, 0, sizeof(uint8)*mKeyLenInBit);
+    // calloc doesn't touch the pages of such large arrays, so they only use RAM when they are written
+    mDups = (uint64*)calloc(mKeyLenInBit, sizeof(uint64));
+    mCounts = (uint16*)calloc(mKeyLenInBit, sizeof(uint16));
+    mGC = (uint8*)calloc(mKeyLenInBit, sizeof(uint8));
+    if(!mDups || !mCounts || !mGC)
+        error_exit("Failed to allocate the memory for duplication profiling");
 }
 
 Duplicate::~Duplicate(){
-    delete[] mDups;
-    delete[] mCounts;
+    free(mDups);
+    free(mCounts);
+    free(mGC);
+}
+
+size_t Duplicate::memoryBytes() {
+    return (sizeof(uint64) + sizeof(uint16) + sizeof(uint8)) * (size_t)mKeyLenInBit;
 }
 
 uint64 Duplicate::seq2int(const char* data, int start, int keylen, bool& valid) {

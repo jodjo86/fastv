@@ -16,6 +16,7 @@ PairEndProcessor::PairEndProcessor(Options* opt){
     mOptions = opt;
     mProduceFinished = false;
     mFinishedThreads = 0;
+    mPackBytes = 0;
     mFilter = new Filter(opt);
     mOutStream1 = NULL;
     mZipFile1 = NULL;
@@ -35,10 +36,11 @@ PairEndProcessor::PairEndProcessor(Options* opt){
     }
 
     mVirusDetector = new VirusDetector(opt);
+    mOptions->initReadBuffer(mVirusDetector->memoryBytes() + (mDuplicate ? mDuplicate->memoryBytes() : 0));
 }
 
 PairEndProcessor::~PairEndProcessor() {
-    delete mInsertSizeHist;
+    delete[] mInsertSizeHist;
     if(mDuplicate) {
         delete mDuplicate;
         mDuplicate = NULL;
@@ -56,6 +58,15 @@ void PairEndProcessor::initOutput() {
     mLeftWriter = new WriterThread(mOptions, mOptions->out1);
     if(!mOptions->out2.empty())
         mRightWriter = new WriterThread(mOptions, mOptions->out2);
+}
+
+long PairEndProcessor::bufferBytes() {
+    long bytes = mPackBytes;
+    if(mLeftWriter)
+        bytes += mLeftWriter->bufferBytes();
+    if(mRightWriter)
+        bytes += mRightWriter->bufferBytes();
+    return bytes;
 }
 
 void PairEndProcessor::closeOutput() {
@@ -331,6 +342,11 @@ bool PairEndProcessor::processPairEnd(ReadPairPack* pack, ThreadConfig* config){
             delete r2;
     }
 
+    // both writers must receive the packs in the same order, to keep read1 and read2 paired
+    mOutputMtx.lock();
+    if(mOptions->outputToSTDOUT) {
+        fwrite(singleOutput.c_str(), 1, singleOutput.length(), stdout);
+    }
     // normal output by left/right writer thread
     if(mRightWriter && mLeftWriter && (!outstr1.empty() || !outstr2.empty())) {
         // write PE
@@ -352,7 +368,8 @@ bool PairEndProcessor::processPairEnd(ReadPairPack* pack, ThreadConfig* config){
 
     config->markProcessed(pack->count);
 
-    delete pack->data;
+    mPackBytes -= pack->bytes;
+    delete[] pack->data;
     delete pack;
 
     return true;
@@ -379,15 +396,15 @@ bool PairEndProcessor::processRead(Read* r, ReadPair* originalPair, bool reverse
 }
 
 void PairEndProcessor::initPackRepository() {
+    // not initialized on purpose: only the used part of this large array takes RAM
     mRepo.packBuffer = new ReadPairPack*[PACK_NUM_LIMIT];
-    memset(mRepo.packBuffer, 0, sizeof(ReadPairPack*)*PACK_NUM_LIMIT);
     mRepo.writePos = 0;
     mRepo.readPos = 0;
     
 }
 
 void PairEndProcessor::destroyPackRepository() {
-    delete mRepo.packBuffer;
+    delete[] mRepo.packBuffer;
     mRepo.packBuffer = NULL;
 }
 
@@ -398,6 +415,7 @@ void PairEndProcessor::producePack(ReadPairPack* pack){
         //mRepo.repoNotFull.wait(lock);
     }*/
 
+    mPackBytes += pack->bytes;
     mRepo.packBuffer[mRepo.writePos] = pack;
     mRepo.writePos++;
 
@@ -455,6 +473,9 @@ void PairEndProcessor::producerTask()
     memset(data, 0, sizeof(ReadPair*)*PACK_SIZE);
     FastqReaderPair reader(mOptions->in1, mOptions->in2, true, mOptions->phred64, mOptions->interleavedInput);
     int count=0;
+    long packBytes = 0;
+    // with very long reads, make smaller packs so that several ones fit in the buffer
+    const long maxPackBytes = mOptions->readBufferBytes / 16;
     bool needToBreak = false;
     while(true){
         ReadPair* read = reader.read();
@@ -464,6 +485,7 @@ void PairEndProcessor::producerTask()
             ReadPairPack* pack = new ReadPairPack;
             pack->data = data;
             pack->count = count;
+            pack->bytes = packBytes;
             producePack(pack);
             data = NULL;
             if(read) {
@@ -474,6 +496,7 @@ void PairEndProcessor::producerTask()
         }
         data[count] = read;
         count++;
+        packBytes += read->mLeft->memoryBytes() + read->mRight->memoryBytes();
         // configured to process only first N reads
         if(mOptions->readsToProcess >0 && count + readNum >= mOptions->readsToProcess) {
             needToBreak = true;
@@ -484,23 +507,23 @@ void PairEndProcessor::producerTask()
             loginfo(msg);
         }
         // a full pack
-        if(count == PACK_SIZE || needToBreak){
+        if(count == PACK_SIZE || packBytes >= maxPackBytes || needToBreak){
             ReadPairPack* pack = new ReadPairPack;
             pack->data = data;
             pack->count = count;
+            pack->bytes = packBytes;
             producePack(pack);
             //re-initialize data for next pack
             data = new ReadPair*[PACK_SIZE];
             memset(data, 0, sizeof(ReadPair*)*PACK_SIZE);
             // if the consumer is far behind this producer, sleep and wait to limit memory usage
-            while(mRepo.writePos - mRepo.readPos > PACK_IN_MEM_LIMIT){
+            while(mRepo.writePos - mRepo.readPos > PACK_IN_MEM_LIMIT || bufferBytes() > mOptions->readBufferBytes){
                 slept++;
                 usleep(1000);
             }
             readNum += count;
             // if the writer threads are far behind this producer, sleep and wait
-            // check this only when necessary
-            if(readNum % (PACK_SIZE * PACK_IN_MEM_LIMIT) == 0 && mLeftWriter) {
+            if(mLeftWriter) {
                 while( (mLeftWriter && mLeftWriter->bufferLength() > PACK_IN_MEM_LIMIT) || (mRightWriter && mRightWriter->bufferLength() > PACK_IN_MEM_LIMIT) ){
                     slept++;
                     usleep(1000);
@@ -508,6 +531,7 @@ void PairEndProcessor::producerTask()
             }
             // reset count to 0
             count = 0;
+            packBytes = 0;
             // re-evaluate split size
             // TODO: following codes are commented since it may cause threading related conflicts in some systems
             /*if(mOptions->split.needEvaluation && !splitSizeReEvaluated && readNum >= mOptions->split.size) {

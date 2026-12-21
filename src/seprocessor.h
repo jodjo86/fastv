@@ -22,6 +22,8 @@ using namespace std;
 struct ReadPack {
     Read** data;
     int count;
+    // approximate memory used by the reads of this pack
+    long bytes;
 };
 
 typedef struct ReadPack ReadPack;
@@ -54,12 +56,16 @@ private:
     void consumerTask(ThreadConfig* config);
     void initConfig(ThreadConfig* config);
     void initOutput();
+    // size of the reads in memory, waiting to be processed or written
+    long bufferBytes();
     void closeOutput();
     void writeTask(WriterThread* config);
 
 private:
     Options* mOptions;
     ReadRepository mRepo;
+    // memory used by the packs not completely processed yet
+    atomic_long mPackBytes;
     atomic_bool mProduceFinished;
     atomic_int mFinishedThreads;
     std::mutex mInputMtx;

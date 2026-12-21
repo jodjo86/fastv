@@ -49,6 +49,15 @@ void VirusDetector::report() {
     }
 }
 
+size_t VirusDetector::memoryBytes() {
+    size_t bytes = 0;
+    if(mKmerCollection)
+        bytes += mKmerCollection->memoryBytes();
+    if(mGenomes)
+        bytes += mGenomes->memoryBytes();
+    return bytes;
+}
+
 bool VirusDetector::detect(Read* r) {
     if(r->length() >= mOptions->longReadThreshold) {
         // long reads, split it

@@ -127,6 +127,10 @@ int Read::length(){
 	return mSeq.length();
 }
 
+long Read::memoryBytes(){
+	return sizeof(Read) + 64 + mName.length() + mSeq.mStr.length() + mStrand.length() + mQuality.length();
+}
+
 string Read::toString() {
 	return mName + "\n" + mSeq.mStr + "\n" + mStrand + "\n" + mQuality + "\n";
 }

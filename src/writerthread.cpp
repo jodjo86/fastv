@@ -10,19 +10,20 @@ WriterThread::WriterThread(Options* opt, string filename){
 
     mInputCounter = 0;
     mOutputCounter = 0;
+    mBufferBytes = 0;
     mInputCompleted = false;
     mFilename = filename;
 
+    // not initialized on purpose: only the used part of these large arrays takes RAM
     mRingBuffer = new char*[PACK_NUM_LIMIT];
-    memset(mRingBuffer, 0, sizeof(char*) * PACK_NUM_LIMIT);
     mRingBufferSizes = new size_t[PACK_NUM_LIMIT];
-    memset(mRingBufferSizes, 0, sizeof(size_t) * PACK_NUM_LIMIT);
     initWriter(filename);
 }
 
 WriterThread::~WriterThread() {
     cleanup();
-    delete mRingBuffer;
+    delete[] mRingBuffer;
+    delete[] mRingBufferSizes;
 }
 
 bool WriterThread::isCompleted() 
@@ -42,8 +43,9 @@ void WriterThread::output(){
     while( mOutputCounter < mInputCounter) 
     {
         mWriter1->write(mRingBuffer[mOutputCounter], mRingBufferSizes[mOutputCounter]);
-        delete mRingBuffer[mOutputCounter];
+        delete[] mRingBuffer[mOutputCounter];
         mRingBuffer[mOutputCounter] = NULL;
+        mBufferBytes -= mRingBufferSizes[mOutputCounter];
         mOutputCounter++;
     }
 }
@@ -51,6 +53,7 @@ void WriterThread::output(){
 void  WriterThread::input(char* data, size_t size){
     mRingBuffer[mInputCounter] = data;
     mRingBufferSizes[mInputCounter] = size;
+    mBufferBytes += size;
     mInputCounter++;
 }
 
@@ -78,6 +81,10 @@ void WriterThread::initWriter(ofstream* stream) {
 void WriterThread::initWriter(gzFile gzfile) {
     deleteWriter();
     mWriter1 = new Writer(gzfile);
+}
+
+long WriterThread::bufferBytes(){
+    return mBufferBytes;
 }
 
 long WriterThread::bufferLength(){

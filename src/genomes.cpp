@@ -5,18 +5,25 @@
 #include <sstream>
 #include <memory.h>
 
-// we use 512M memory
-const int BLOOM_FILTER_LENGTH = (1<<29);
+// the bloom filter only avoids useless lookups in the k-mer table, its size doesn't change the results
+// it has at least 32 bytes per k-mer, from 64K to 512M
+const int BLOOM_FILTER_MIN_BITS = 16;
+const int BLOOM_FILTER_MAX_BITS = 29;
+const unsigned long long BLOOM_FILTER_FACTORS[3] = {0x9E3779B97F4A7C15ULL, 0xBF58476D1CE4E5B9ULL, 0x94D049BB133111EBULL};
+
+static inline size_t bloomFilterPos(uint64 key, int factor, int bits) {
+    // the high bits of the product depend on all the bases of the key
+    return (size_t)((BLOOM_FILTER_FACTORS[factor] * key) >> (64 - bits));
+}
 
 Genomes::Genomes(string faFile, Options* opt)
 {
     mFastaReader = new FastaReader(faFile);
     mOptions = opt;
     mBloomFilterArray = NULL;
+    mBloomFilterBits = 0;
     mFastaReader->readAll();
     init();
-    mMissedCount = 0;
-    mHitCount = 0;
 }
 
 Genomes::~Genomes()
@@ -26,12 +33,9 @@ Genomes::~Genomes()
         mFastaReader = NULL;
     }
     if(mBloomFilterArray) {
-        delete mBloomFilterArray;
+        delete[] mBloomFilterArray;
         mBloomFilterArray = NULL;
     }
-
-    //cerr << "mMissedCount: " << mMissedCount << endl;
-    //cerr << "mHitCount: " << mHitCount << endl;
 }
 
 void Genomes::init() {
@@ -61,8 +65,9 @@ void Genomes::init() {
         initBinSize();
     }
 
-    for(iter = genomes.begin(); iter != genomes.end() ; iter++) {
-        int binNum = (iter->second.length() + 1)/mOptions->statsBinSize;
+    // some genomes may have been skipped, so use mSequences to keep the same indexes
+    for(int i=0; i<mGenomeNum; i++) {
+        int binNum = (mSequences[i].length() + 1)/mOptions->statsBinSize;
         mCoverage.push_back(vector<float>(binNum, 0));
         mEditDistance.push_back(vector<float>(binNum, 0));
     }
@@ -97,17 +102,18 @@ void Genomes::initBinSize() {
 }
 
 void Genomes::initBloomFilter() {
-    mBloomFilterArray = new char[BLOOM_FILTER_LENGTH];
-    memset(mBloomFilterArray, 0, BLOOM_FILTER_LENGTH * sizeof(char));
+    mBloomFilterBits = BLOOM_FILTER_MIN_BITS;
+    while(mBloomFilterBits < BLOOM_FILTER_MAX_BITS && ((size_t)1 << mBloomFilterBits) < mKmerTable.size() * 32)
+        mBloomFilterBits++;
+    mBloomFilterArray = new char[(size_t)1 << mBloomFilterBits];
+    memset(mBloomFilterArray, 0, (size_t)1 << mBloomFilterBits);
 
     //update bloom filter array
-    const unsigned long long int bloomFilterFactors[3] = {1713137323, 371371377, 7341234131};
-
     unordered_map<uint64, list<uint32>>::iterator iter;
     for(iter = mKmerTable.begin(); iter != mKmerTable.end(); iter++) {
         uint64 key = iter->first;
         for(int b=0; b<3; b++) {
-            mBloomFilterArray[(bloomFilterFactors[b] * key) & (BLOOM_FILTER_LENGTH-1) ] = 1;
+            mBloomFilterArray[bloomFilterPos(key, b, mBloomFilterBits)] = 1;
         }
     }
 }
@@ -145,7 +151,8 @@ void Genomes::buildKmerTable() {
     bool valid = true;
     for(uint32 i=0; i<mNames.size(); i++) {
         string& seq = mSequences[i];
-        if(seq.length() < keylen)
+        // too short to have any k-mer before the tail
+        if(seq.length() <= keylen + polyATailLen)
             continue;
         // first calculate the first keylen-1 kmer
         // skip the polyA tail
@@ -156,8 +163,11 @@ void Genomes::buildKmerTable() {
             key = Kmer::seq2uint64(seq, start, keylen-1, valid);
             // reach the tail
             if(start >= seq.length() - keylen - polyATailLen)
-                return;
+                break;
         }
+        // no valid k-mer in this genome
+        if(valid == false)
+            continue;
         for(uint32 pos = start; pos < seq.length() - keylen - polyATailLen; pos++) {
             key = (key << 2);
             switch(seq[pos + keylen-1]) {
@@ -212,19 +222,20 @@ void Genomes::addKmer(uint64 key, uint32 id, uint32 pos) {
 
 bool Genomes::hasKey(uint64 key) {
     // check bloom filter
-    const unsigned long long int bloomFilterFactors[3] = {1713137323, 371371377, 7341234131};
     for(int b=0; b<3; b++) {
-        if(mBloomFilterArray[(bloomFilterFactors[b] * key) & (BLOOM_FILTER_LENGTH-1)] == 0 )
+        if(mBloomFilterArray[bloomFilterPos(key, b, mBloomFilterBits)] == 0)
             return false;
     }
 
-    bool hit = mKmerTable.find(key) != mKmerTable.end();
-    if(hit)
-        mHitCount++;
-    else
-        mMissedCount++;
+    return mKmerTable.find(key) != mKmerTable.end();
+}
 
-    return hit;
+size_t Genomes::memoryBytes() {
+    // a k-mer takes a hash table node (56 bytes), its bucket (8 bytes) and a list node (32 bytes)
+    size_t bytes = mKmerTable.size() * 96;
+    if(mBloomFilterArray)
+        bytes += (size_t)1 << mBloomFilterBits;
+    return bytes;
 }
 
 bool Genomes::align(string& seq) {
@@ -337,6 +348,7 @@ bool Genomes::align(string& seq) {
     }
 
     bool mapped = false;
+    lock_guard<mutex> lock(mStatMtx);
     for(int i=0; i<mGenomeNum; i++) {
         if(results[i].size() > 0) {
             mapped  = true;
@@ -431,7 +443,7 @@ void Genomes::reportJSON(ofstream& ofs) {
         if(i != 0) 
             ofs << ", " << endl;
         ofs << "\t\t\t{" << endl;
-        ofs << "\t\t\t\t\"name\":\"" <<  name << "\"," << endl;
+        ofs << "\t\t\t\t\"name\":\"" <<  replace(name, "\"", "'") << "\"," << endl;
         ofs << "\t\t\t\t\"size\":" <<  mSequences[i].length() << "," << endl;
         ofs << "\t\t\t\t\"reads\":" <<  reads << "," << endl;
         ofs << "\t\t\t\t\"bases\":" <<  bases << "," << endl;
@@ -471,7 +483,7 @@ void Genomes::reportHtml(ofstream& ofs) {
         if(i != 0) 
             ofs << ", " << endl;
         ofs << "{" << endl;
-        ofs << "\"name\":\"" <<  name << "\"," << endl;
+        ofs << "\"name\":\"" <<  replace(name, "\"", "'") << "\"," << endl;
         ofs << "\"reads\":" <<  reads << "," << endl;
         ofs << "\"bases\":" <<  bases << "," << endl;
         ofs << "\"coverage_rate\":" <<  coverageRate * 100 << "," << endl;
@@ -552,16 +564,12 @@ void Genomes::cover(int id, uint32 pos, uint32 len, uint32 ed, float frac) {
         }
     } else {
         for(int bin = leftBin; bin<rightBin; bin++) {
-            int left, right;
+            int left;
+            int right = (bin+1) * mOptions->statsBinSize;
             if(bin == leftBin)
                 left = pos;
             else
                 left = bin * mOptions->statsBinSize;
-
-            if(bin == right)
-                right = pos + len;
-            else
-                right = (bin+1) * mOptions->statsBinSize;
 
             float proportion = (right - left)/(float)len;
 

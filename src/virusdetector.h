@@ -20,6 +20,7 @@ public:
     bool detect(Read* r);
     bool scan(string& seq);
     void report();
+    size_t memoryBytes();
 
     Kmer* getKmer() {return mKmer;}
     Genomes* getGenomes() {return mGenomes;}

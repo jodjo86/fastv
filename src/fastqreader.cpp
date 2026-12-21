@@ -40,7 +40,7 @@ void FastqReader::readToBuf() {
 	mBufUsedLen = 0;
 
 	if(mBufDataLen < FQ_BUF_SIZE) {
-		if(mBuf[mBufDataLen-1] != '\n')
+		if(mBufDataLen > 0 && mBuf[mBufDataLen-1] != '\n')
 			mHasNoLineBreakAtEnd = true;
 	}
 }

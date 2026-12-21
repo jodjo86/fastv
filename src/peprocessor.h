@@ -24,6 +24,8 @@ using namespace std;
 struct ReadPairPack {
     ReadPair** data;
     int count;
+    // approximate memory used by the reads of this pack
+    long bytes;
 };
 
 typedef struct ReadPairPack ReadPairPack;
@@ -57,6 +59,8 @@ private:
     void consumerTask(ThreadConfig* config);
     void initConfig(ThreadConfig* config);
     void initOutput();
+    // size of the reads in memory, waiting to be processed or written
+    long bufferBytes();
     void closeOutput();
     void statInsertSize(Read* r1, Read* r2, OverlapResult& ov, int frontTrimmed1 = 0, int frontTrimmed2 = 0);
     int getPeakInsertSize();
@@ -64,6 +68,8 @@ private:
 
 private:
     ReadPairRepository mRepo;
+    // memory used by the packs not completely processed yet
+    atomic_long mPackBytes;
     atomic_bool mProduceFinished;
     atomic_int mFinishedThreads;
     std::mutex mOutputMtx;
