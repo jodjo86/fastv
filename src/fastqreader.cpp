@@ -1,6 +1,7 @@
 #include "fastqreader.h"
 #include "util.h"
 #include <string.h>
+#include <unistd.h>
 
 #define FQ_BUF_SIZE (1<<20)
 
@@ -28,14 +29,28 @@ bool FastqReader::hasNoLineBreakAtEnd() {
 	return mHasNoLineBreakAtEnd;
 }
 
+void FastqReader::invalidFile(const string& reason, const string& name) {
+	cerr << "ERROR: invalid FASTQ file " << mFilename << ": " << reason;
+	if(!name.empty())
+		cerr << " (record: " << name << ")";
+	cerr << endl;
+	// not exit(): this can be called while other threads are still working
+	_exit(255);
+}
+
 void FastqReader::readToBuf() {
 	if(mZipped) {
 		mBufDataLen = gzread(mZipFile, mBuf, FQ_BUF_SIZE);
-		if(mBufDataLen == -1) {
-			cerr << "Error to read gzip file" << endl;
-		}
+		int err = Z_OK;
+		if(mBufDataLen < FQ_BUF_SIZE)
+			gzerror(mZipFile, &err);
+		// Z_BUF_ERROR means that the file ends in the middle of the compressed data
+		if(mBufDataLen < 0 || (err != Z_OK && err != Z_STREAM_END))
+			invalidFile("the gzip data is truncated or corrupted", "");
 	} else {
 		mBufDataLen = fread(mBuf, 1, FQ_BUF_SIZE, mFile);
+		if(ferror(mFile))
+			invalidFile("failed to read the file", "");
 	}
 	mBufUsedLen = 0;
 
@@ -48,6 +63,8 @@ void FastqReader::readToBuf() {
 void FastqReader::init(){
 	if (ends_with(mFilename, ".gz")){
 		mZipFile = gzopen(mFilename.c_str(), "r");
+		if(mZipFile == NULL)
+			error_exit("Failed to open file: " + mFilename);
 		mZipped = true;
 		gzrewind(mZipFile);
 	}
@@ -92,68 +109,34 @@ void FastqReader::clearLineBreaks(char* line) {
 }
 
 string FastqReader::getLine(){
-	static int c=0;
-	c++;
-	int copied = 0;
+	string line;
+	bool complete = false;
 
-	int start = mBufUsedLen;
-	int end = start;
-
-	while(end < mBufDataLen) {
-		if(mBuf[end] != '\r' && mBuf[end] != '\n')
-			end++;
-		else
-			break;
-	}
-
-	// this line well contained in this buf, or this is the last buf
-	if(end < mBufDataLen || mBufDataLen < FQ_BUF_SIZE) {
-		int len = end - start;
-		string line(mBuf+start, len);
-
-		// skip \n or \r
-		end++;
-		// handle \r\n
-		if(end < mBufDataLen-1 && mBuf[end-1]=='\r' && mBuf[end] == '\n')
-			end++;
-
-		mBufUsedLen = end;
-
-		return line;
-	}
-
-	// this line is not contained in this buf, we need to read new buf
-	string str(mBuf+start, mBufDataLen - start);
-
-	while(true) {
-		readToBuf();
-		start = 0;
-		end = 0;
-		while(end < mBufDataLen) {
-			if(mBuf[end] != '\r' && mBuf[end] != '\n')
-				end++;
-			else
+	while(!complete) {
+		if(mBufUsedLen >= mBufDataLen) {
+			// a buffer not full means the end of file
+			if(mBufDataLen < FQ_BUF_SIZE)
+				break;
+			readToBuf();
+			if(mBufDataLen == 0)
 				break;
 		}
-		// this line well contained in this buf, we need to read new buf
-		if(end < mBufDataLen || mBufDataLen < FQ_BUF_SIZE) {
-			int len = end - start;
-			str.append(mBuf+start, len);
-
-			// skip \n or \r
-			end++;
-			// handle \r\n
-			if(end < mBufDataLen-1 && mBuf[end] == '\n')
-				end++;
-
-			mBufUsedLen = end;
-			return str;
+		const char* start = mBuf + mBufUsedLen;
+		const char* end = (const char*)memchr(start, '\n', mBufDataLen - mBufUsedLen);
+		int len = (end ? end - mBuf : mBufDataLen) - mBufUsedLen;
+		line.append(start, len);
+		mBufUsedLen += len;
+		if(end) {
+			mBufUsedLen++;
+			complete = true;
 		}
-		// even this new buf is not enough, although impossible
-		str.append(mBuf+start, mBufDataLen);
 	}
 
-	return string();
+	// handle \r\n
+	if(!line.empty() && line[line.length()-1] == '\r')
+		line.resize(line.length()-1);
+
+	return line;
 }
 
 bool FastqReader::eof() {
@@ -175,16 +158,21 @@ Read* FastqReader::read(){
 	}
 
 	string name = getLine();
-	// name should start with @
-	while((name.empty() && !(mBufUsedLen >= mBufDataLen && eof())) || (!name.empty() && name[0]!='@')){
+	// skip blank lines
+	while(name.empty() && !(mBufUsedLen >= mBufDataLen && eof())){
 		name = getLine();
 	}
 
 	if(name.empty())
 		return NULL;
 
+	if(name[0] != '@')
+		invalidFile("a record name should start with @", name);
+
 	string sequence = getLine();
 	string strand = getLine();
+	if(strand.empty() || strand[0] != '+')
+		invalidFile("the third line of a record should start with +, the file may be truncated", name);
 
 	// WAR for FQ with no quality
 	if (!mHasQuality){
@@ -194,12 +182,7 @@ Read* FastqReader::read(){
 	else {
 		string quality = getLine();
 		if(quality.length() != sequence.length()) {
-			cerr << "ERROR: sequence and quality have different length:" << endl;
-			cerr << name << endl;
-			cerr << sequence << endl;
-			cerr << strand << endl;
-			cerr << quality << endl;
-			return NULL;
+			invalidFile("sequence and quality have different length, the file may be truncated", name);
 		}
 		return new Read(name, sequence, strand, quality, mPhred64);
 	}

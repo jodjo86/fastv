@@ -118,7 +118,7 @@ Key options:
   -h, --html                                       the html format report file name (string [=fastv.html])
   -R, --report_title                               should be quoted with ' or ", default is "fastv report" (string [=fastv report])
   -w, --thread                                     worker thread number, default is 4 (int [=4])
-  -m, --max_memory                                 memory limit in MB, used to size the buffer of loaded reads. fastv quits if the k-mer/genomes files need more than that. It doesn't change the results. Default 0 means automatic (what the files need + up to 256 MB of reads). (int [=0])
+  -m, --max_memory                                 memory limit in MB, or auto. With auto, the memory follows the size of the k-mer/genomes files, plus up to 256 MB of loaded reads. With a limit, the buffer of loaded reads is adjusted to respect it, and fastv quits if the k-mer/genomes files need more than that. It doesn't change the results. (string [=auto])
 ```
 Other I/O options:
 ```

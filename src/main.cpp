@@ -59,7 +59,7 @@ int main(int argc, char* argv[]){
     cmd.add<int>("thread", 'w', "worker thread number, default is 4", false, 4);
 
     // memory
-    cmd.add<int>("max_memory", 'm', "memory limit in MB, used to size the buffer of loaded reads. fastv quits if the k-mer/genomes files need more than that. It doesn't change the results. Default 0 means automatic (what the files need + up to 256 MB of reads).", false, 0);
+    cmd.add<string>("max_memory", 'm', "memory limit in MB, or auto. With auto, the memory follows the size of the k-mer/genomes files, plus up to 256 MB of loaded reads. With a limit, the buffer of loaded reads is adjusted to respect it, and fastv quits if the k-mer/genomes files need more than that. It doesn't change the results.", false, "auto");
 
     // qother I/O
     cmd.add("phred64", '6', "indicate the input is using phred64 scoring (it'll be converted to phred33, so the output will still be phred33)");
@@ -320,7 +320,7 @@ int main(int argc, char* argv[]){
 
     // threading
     opt.thread = cmd.get<int>("thread");
-    opt.maxMemory = cmd.get<int>("max_memory");
+    opt.setMaxMemory(cmd.get<string>("max_memory"));
 
     // reporting
     opt.jsonFile = cmd.get<string>("json");

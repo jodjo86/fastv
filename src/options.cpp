@@ -89,6 +89,15 @@ void Options::loadFastaAdapters() {
     }
 }
 
+void Options::setMaxMemory(const string& value) {
+    maxMemory = 0;
+    if(value == "auto")
+        return;
+    if(value.empty() || value.length() > 9 || value.find_first_not_of("0123456789") != string::npos || atoi(value.c_str()) == 0)
+        error_exit("the memory limit (--max_memory) should be auto or a positive number of MB, but the given is: " + value);
+    maxMemory = atoi(value.c_str());
+}
+
 void Options::initReadBuffer(size_t tableBytes) {
     // the statistics of a thread have 34 counters of 8 bytes per cycle, before and after filtering,
     // and their buffers can be 1.5x longer than the longest read
@@ -193,9 +202,6 @@ bool Options::validate() {
 
     if(readsToProcess < 0)
         error_exit("the number of reads to process (--reads_to_process) cannot be negative");
-
-    if(maxMemory < 0)
-        error_exit("the memory limit (--max_memory) cannot be negative");
 
     if(thread < 1) {
         thread = 1;

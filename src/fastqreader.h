@@ -38,6 +38,8 @@ private:
 	string getLine();
 	void clearLineBreaks(char* line);
 	void readToBuf();
+	// report the problem and quit with an error code
+	void invalidFile(const string& reason, const string& name);
 
 private:
 	string mFilename;

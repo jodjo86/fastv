@@ -63,6 +63,7 @@ private:
     string getEditDistanceY(int id);
     void initBinSize();
     double getCoverageRate(int id);
+    double getBinLength(int id, int bin);
 
 private:
     int mGenomeNum;

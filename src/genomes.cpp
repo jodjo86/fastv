@@ -146,66 +146,19 @@ void Genomes::initLowComplexityKeys() {
 
 void Genomes::buildKmerTable() {
     int keylen = mOptions->kmerKeyLen;
-    int blankBits = 64 - 2*keylen;
     const int polyATailLen = 28;
-    bool valid = true;
     for(uint32 i=0; i<mNames.size(); i++) {
         string& seq = mSequences[i];
         // too short to have any k-mer before the tail
         if(seq.length() <= keylen + polyATailLen)
             continue;
-        // first calculate the first keylen-1 kmer
         // skip the polyA tail
-        uint32 start = 0;
-        uint64 key = Kmer::seq2uint64(seq, start, keylen-1, valid);
-        while(valid == false) {
-            start++;
-            key = Kmer::seq2uint64(seq, start, keylen-1, valid);
-            // reach the tail
-            if(start >= seq.length() - keylen - polyATailLen)
-                break;
-        }
-        // no valid k-mer in this genome
-        if(valid == false)
-            continue;
-        for(uint32 pos = start; pos < seq.length() - keylen - polyATailLen; pos++) {
-            key = (key << 2);
-            switch(seq[pos + keylen-1]) {
-                case 'A':
-                    key += 0;
-                    break;
-                case 'T':
-                    key += 1;
-                    break;
-                case 'C':
-                    key += 2;
-                    break;
-                case 'G':
-                    key += 3;
-                    break;
-                case 'N':
-                default:
-                    // we have to skip the segments covering this N
-                    pos++;
-                    bool outterBreak = false;
-                    key = Kmer::seq2uint64(seq, pos, keylen-1, valid);
-                    while(valid == false) {
-                        pos++;
-                        key = Kmer::seq2uint64(seq, pos, keylen-1, valid);
-                        // reach the tail
-                        if(pos >= seq.length() - keylen - polyATailLen) {
-                            outterBreak = true;
-                            break;
-                        }
-                    }
-                    if(outterBreak)
-                        break;
-
-                    continue;
-            }
-            key = (key << blankBits) >> blankBits;
+        uint32 endPos = seq.length() - keylen - polyATailLen;
+        KmerScanner scanner(seq, keylen);
+        uint64 key;
+        uint32 pos;
+        while(scanner.next(key, pos) && pos < endPos)
             addKmer(key, i, pos);
-        }
     }
 }
 
@@ -242,60 +195,12 @@ bool Genomes::align(string& seq) {
     vector<vector<MapResult>> results(mGenomeNum);
 
     int keylen = mOptions->kmerKeyLen;
-    int blankBits = 64 - 2*keylen;
-
     int totalMapped = 0;
 
-    bool valid = true;
-
-    uint32 start = 0;
-    uint64 key = Kmer::seq2uint64(seq, start, keylen-1, valid);
-    while(valid == false) {
-        start++;
-        key = Kmer::seq2uint64(seq, start, keylen-1, valid);
-        // reach the tail
-        if(start >= seq.length() - keylen)
-            return false;
-    }
-    for(uint32 pos = start; pos < seq.length() - keylen; pos++) {
-        key = (key << 2);
-        switch(seq[pos + keylen-1]) {
-            case 'A':
-                key += 0;
-                break;
-            case 'T':
-                key += 1;
-                break;
-            case 'C':
-                key += 2;
-                break;
-            case 'G':
-                key += 3;
-                break;
-            case 'N':
-            default:
-                // we have to skip the segments covering this N
-                if(pos >= seq.length() - keylen)
-                    continue;
-                pos++;
-                key = Kmer::seq2uint64(seq, pos, keylen-1, valid);
-                bool outterBreak = false;
-                while(valid == false) {
-                    pos++;
-                    key = Kmer::seq2uint64(seq, pos, keylen-1, valid);
-                    // reach the tail
-                    if(pos >= seq.length() - keylen){
-                        outterBreak = true;
-                        break;
-                    }
-                }
-                if(outterBreak)
-                    break;
-
-                continue;
-        }
-        key = (key << blankBits) >> blankBits;
-
+    KmerScanner scanner(seq, keylen);
+    uint64 key;
+    uint32 pos;
+    while(scanner.next(key, pos)) {
         // if the first 10 kmers dont match, then sample it by 10 for speed consideration
         if(pos>10 && pos % 10 !=0)
             continue;
@@ -318,7 +223,7 @@ bool Genomes::align(string& seq) {
                         while(true) {
                             list<uint32>::iterator gpIterNext = gpIter;
                             gpIterNext++;
-                            if(gpIter == gpList.end())
+                            if(gpIterNext == gpList.end())
                                 break;
                             uint32 gpNext = *gpIterNext;
                             uint32 genomeIDNext = 0;
@@ -378,7 +283,7 @@ MapResult Genomes::mapToGenome(string& seq, uint32 seqPos, string& genome, uint3
 
     uint32 gp = genomePos - seqPos;
 
-    if(genome.length() - genomePos < seq.length())
+    if(genome.length() - gp < seq.length())
         return ret;
 
     uint32 hd = hamming_distance(seq.c_str(), seq.length(), genome.c_str() + gp, seq.length());
@@ -414,6 +319,12 @@ void Genomes::report() {
     }
 }
 
+// the last bin can be 1 base shorter, and is empty when the bin size is 1
+double Genomes::getBinLength(int id, int bin) {
+    long rest = (long)mSequences[id].length() - (long)bin * mOptions->statsBinSize;
+    return max(1L, min((long)mOptions->statsBinSize, rest));
+}
+
 double Genomes::getCoverageRate(int id) {
     if(mCoverage[id].size() == 0)
         return 0.0;
@@ -421,7 +332,7 @@ double Genomes::getCoverageRate(int id) {
     int covered = 0;
 
     for(int b=0; b<mCoverage[id].size(); b++) {
-        if(mCoverage[id][b] >= mOptions->depthThreshold)
+        if(mCoverage[id][b] / getBinLength(id, b) >= mOptions->depthThreshold)
             covered++;
     }
 
@@ -525,12 +436,7 @@ string Genomes::getCoverageY(int id) {
         if(x > 0) 
             ss << ",";
 
-        if(x < mCoverage[id].size() - 1)
-            ss  << mCoverage[id][x] / (double)mOptions->statsBinSize ;
-        else if(mSequences[id].length() - x * mOptions->statsBinSize == 0)
-            ss << "0.0";
-        else
-            ss  << mCoverage[id][x] / (mSequences[id].length() - x * mOptions->statsBinSize) ;
+        ss << mCoverage[id][x] / getBinLength(id, x);
     }
     return ss.str();
 }
@@ -563,9 +469,9 @@ void Genomes::cover(int id, uint32 pos, uint32 len, uint32 ed, float frac) {
             mEditDistance[id][leftBin] += ed * frac;
         }
     } else {
-        for(int bin = leftBin; bin<rightBin; bin++) {
+        for(int bin = leftBin; bin<=rightBin; bin++) {
             int left;
-            int right = (bin+1) * mOptions->statsBinSize;
+            int right = min((int)(pos + len), (bin+1) * mOptions->statsBinSize);
             if(bin == leftBin)
                 left = pos;
             else

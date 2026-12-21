@@ -82,69 +82,20 @@ bool VirusDetector::scan(string& seq) {
     int hitCount = 0;
 
     int keylen = mOptions->kmerKeyLen;
-    int blankBits = 64 - 2*keylen;
-
     bool onlyHitOneGenome = true;
     uint32 lastGenomeID = 0;
 
-    if(seq.length() < keylen)
-        return false;
-
-    bool valid = true;
     bool needAlignment = false;
 
-    uint32 start = 0;
-    uint64 key = Kmer::seq2uint64(seq, start, keylen-1, valid);
-    while(valid == false) {
-        start++;
-        key = Kmer::seq2uint64(seq, start, keylen-1, valid);
-        // reach the tail
-        if(start >= seq.length() - keylen)
-            return false;
-    }
-    for(uint32 pos = start; pos < seq.length() - keylen; pos++) {
-        key = (key << 2);
-        switch(seq[pos + keylen-1]) {
-            case 'A':
-                key += 0;
-                break;
-            case 'T':
-                key += 1;
-                break;
-            case 'C':
-                key += 2;
-                break;
-            case 'G':
-                key += 3;
-                break;
-            case 'N':
-            default:
-                // we have to skip the segments covering this N
-                if(pos >= seq.length() - keylen)
-                    continue;
-                pos++;
-                key = Kmer::seq2uint64(seq, pos, keylen-1, valid);
-                bool outterBreak = false;
-                while(valid == false) {
-                    pos++;
-                    key = Kmer::seq2uint64(seq, pos, keylen-1, valid);
-                    // reach the tail
-                    if(pos >= seq.length() - keylen) {
-                        outterBreak = true;
-                        break;
-                    }
-                }
-                if(outterBreak)
-                    break;
-
-                continue;
-        }
-        key = (key << blankBits) >> blankBits;
-
+    KmerScanner scanner(seq, keylen);
+    uint64 key;
+    uint32 pos;
+    while(scanner.next(key, pos)) {
         // add to genome stats
         if(!needAlignment && mGenomes && mGenomes->hasKey(key)) {
             needAlignment = true;
-            if(!mKmer)
+            // nothing else to count
+            if(!mKmer && !mKmerCollection)
                 break;
         }
 
@@ -172,5 +123,5 @@ bool VirusDetector::scan(string& seq) {
     if(needAlignment && mGenomes)
         wellMapped = mGenomes->align(seq);
 
-    return hitCount>0 || wellMapped;
+    return hitCount>0 || lastGenomeID>0 || wellMapped;
 }

@@ -221,6 +221,8 @@ public:
     void init();
     bool isPaired();
     bool validate();
+    // value is "auto" or a number of MB
+    void setMaxMemory(const string& value);
     // share the memory limit: what the tables don't use is for the reads buffer
     void initReadBuffer(size_t tableBytes);
     bool adapterCuttingEnabled();
