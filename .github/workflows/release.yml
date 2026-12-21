@@ -1,0 +1,78 @@
+name: Release
+
+# To publish a version: update FASTV_VER in src/common.h and add a section in
+# CHANGELOG.md, commit, then push a tag with the same version (e.g. v0.11.1).
+on:
+  push:
+    tags: ["v*"]
+  # publish a tag that already exists
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing tag to release, e.g. v0.11.0"
+        required: true
+
+permissions:
+  contents: write
+
+env:
+  TAG: ${{ inputs.tag || github.ref_name }}
+
+jobs:
+  release:
+    runs-on: ubuntu-24.04
+    steps:
+      # release notes, from the branch when started manually
+      - uses: actions/checkout@v7
+        with:
+          path: notes
+      - uses: actions/checkout@v7
+        with:
+          ref: refs/tags/${{ env.TAG }}
+          path: source
+
+      - name: Check the version and get the release notes
+        run: |
+          version=$(sed -n 's/^#define FASTV_VER "\(.*\)"/\1/p' source/src/common.h)
+          if [ "$TAG" != "v$version" ]; then
+            echo "::error::tag $TAG doesn't match FASTV_VER $version"
+            exit 1
+          fi
+          awk -v title="## $TAG" '$0 == title {found=1; next} /^## / {found=0} found' notes/CHANGELOG.md > notes.md
+          if ! grep -q '[^[:space:]]' notes.md; then
+            echo "::error::no section '## $TAG' in CHANGELOG.md"
+            exit 1
+          fi
+
+      - name: Build a static binary
+        working-directory: source
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends zlib1g-dev
+          LD_FLAGS=-static make -j"$(nproc)"
+
+      - name: Test
+        working-directory: source
+        run: |
+          # the exit code of "fastv test" is always 0
+          ./fastv test | tee test.log
+          grep -q "ALL PASSED" test.log
+          # reads made from a SARS-CoV-2 genome must be detected
+          awk '/^>/ {if (n++) exit; next} {s = s $0}
+            END {for (i = 1; i + 149 <= length(s); i += 50) {
+              r = substr(s, i, 150); q = r; gsub(/./, "I", q)
+              printf "@r%d\n%s\n+\n%s\n", i, r, q}}' data/SARS-CoV-2.genomes.fa > reads.fastq
+          ./fastv -i reads.fastq -j report.json -h ""
+          python3 -c 'import json; r = json.load(open("report.json")); assert r["kmer_detection_result"]["result"] == "POSITIVE"'
+
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          name="fastv-$TAG-linux-x86_64"
+          mkdir "$name"
+          cp -r source/fastv source/data source/LICENSE source/README.md "$name/"
+          tar -czf "$name.tar.gz" "$name"
+          sha256sum "$name.tar.gz" > "$name.tar.gz.sha256"
+          gh release create "$TAG" --verify-tag --title "fastv $TAG" --notes-file notes.md "$name.tar.gz" "$name.tar.gz.sha256"
